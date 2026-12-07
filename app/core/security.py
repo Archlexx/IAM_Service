@@ -1,6 +1,9 @@
-from passlib.context import CryptContext
-from jose import jwt, JWTError
+import jwt
+from pwdlib import PasswordHash
+from pwdlib.exceptions import UnknownHashError
+from pwdlib.hashers.argon2 import Argon2Hasher
 from app.core.config import settings
+from app.core.keys import get_keyring
 from datetime import datetime, timedelta, timezone
 from typing import Tuple
 from uuid import uuid4, UUID
@@ -15,8 +18,11 @@ from app.core.exceptions import DomainError
 from app.core.enums import AccessTokenType
 
 
-# Password hashing context
-pwd_context = CryptContext(schemes=["argon2"], deprecated="auto", argon2__type="ID")
+# Argon2id (PHC string format): hashes created by the former passlib context verify unchanged
+password_hasher = PasswordHash((Argon2Hasher(),))
+
+# Constant-time dummy used to equalise timing when the account does not exist
+_DUMMY_PASSWORD_HASH = password_hasher.hash(secrets.token_urlsafe(16))
 
 
 def hash_password(password: str) -> str:
@@ -24,7 +30,7 @@ def hash_password(password: str) -> str:
 
     if not password:
         raise ValueError("Password cannot be empty.")
-    return pwd_context.hash(password)
+    return password_hasher.hash(password)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -32,7 +38,16 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
     if not plain_password or not hashed_password:
         raise ValueError("Passwords cannot be empty.")
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return password_hasher.verify(plain_password, hashed_password)
+    except UnknownHashError:
+        return False
+
+
+def burn_password_check(plain_password: str) -> None:
+    """Spend the same time as a real verification (mitigates account enumeration by timing)."""
+
+    password_hasher.verify(plain_password or "-", _DUMMY_PASSWORD_HASH)
 
 
 def _create_access_token(payload_extra: dict, expires_minutes: int | None = None) -> TokenPair:
@@ -50,6 +65,8 @@ def _create_access_token(payload_extra: dict, expires_minutes: int | None = None
 
     # Base payload
     payload = {
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.token_audiences,
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
         "jti": jti,
@@ -57,7 +74,10 @@ def _create_access_token(payload_extra: dict, expires_minutes: int | None = None
 
     payload.update(payload_extra)
 
-    token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    keyring = get_keyring()
+    token = jwt.encode(
+        payload, keyring.active.private_key, algorithm=keyring.algorithm, headers={"kid": keyring.active.kid}
+    )
 
     return TokenPair(
         access_token=token,
@@ -104,15 +124,26 @@ def create_client_access_token(
 
 
 def decode_token(token: str) -> TokenPayload:
-    """Decode and verify a JWT token."""
+    """Decode and verify a JWT access token (signature, kid, alg, iss, aud, exp).
+
+    Raises ``jwt.InvalidTokenError`` (or a subclass such as ``jwt.ExpiredSignatureError``).
+    """
+
+    keyring = get_keyring()
+    header = jwt.get_unverified_header(token)
+    key = keyring.verification_key(header.get("kid"))
 
     payload_dict = jwt.decode(
-        token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM], options={"verify_exp": True}
+        token,
+        key.public_key,
+        algorithms=[keyring.algorithm],
+        audience=settings.JWT_AUDIENCE,
+        issuer=settings.JWT_ISSUER,
+        leeway=settings.JWT_LEEWAY_SECONDS,
+        options={"require": ["exp", "iat", "sub", "jti", "iss", "aud"]},
     )
 
-    payload = TokenPayload(**payload_dict)
-
-    return payload
+    return TokenPayload(**payload_dict)
 
 
 def _hmac_sha256_hexdigest(key: str, msg: str) -> str:

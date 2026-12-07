@@ -8,9 +8,6 @@
 black==24.10.0
 ruff==0.7.4
 
-# Testing tools
-pytest-cov==6.0.0
-
 # Tool generation dependencies
 toml==0.10.2
 pyyaml==6.0.2

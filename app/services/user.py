@@ -17,6 +17,7 @@ from app.core.exceptions import EntityAlreadyExists, DomainError, NotFoundError
 import logging
 import re
 from app.core.business_config import BusinessConfig
+from app.core.config import settings
 from uuid import UUID
 from app.repositories.interfaces.role import IRoleRepository
 
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 class UserService(IUserService):
     def __init__(self, user_repo: IUserRepository, role_repo: IRoleRepository, uow_factory: UnitOfWorkFactory):
+
         self._user_repo = user_repo
         self._role_repo = role_repo
         self._uow_factory = uow_factory
@@ -34,6 +36,7 @@ class UserService(IUserService):
 
     # Method to validate password business rules
     def _validate_password(self, password: str):
+
         # Load password policy from business config
         password_rules = self._policy["password_policy"]
 
@@ -63,6 +66,7 @@ class UserService(IUserService):
 
     # Method to validate name business rules
     def _validate_name(self, name: str):
+
         # Load name policy from business config
         name_rules = self._policy["name_policy"]
 
@@ -107,6 +111,7 @@ class UserService(IUserService):
 
     # Method to validate email business rules
     def _validate_email(self, email: str) -> bool:
+
         # Load email policy from business config
         email_policy = self._policy.get("email_policy", {})
 
@@ -133,8 +138,8 @@ class UserService(IUserService):
         except IndexError:
             raise DomainError("Invalid email format - missing domain")
 
-        # 4. Validate domain against allowed domains
-        valid_domains = email_policy.get("valid_domains", [])
+        # 4. Validate domain against allowed domains (can be switched off per deployment)
+        valid_domains = email_policy.get("valid_domains", []) if settings.EMAIL_DOMAIN_RESTRICTION else []
         if valid_domains and domain not in valid_domains:
             allowed_domains = ", ".join(valid_domains)
             raise DomainError(f"Email domain not allowed. Valid domains: {allowed_domains}")
@@ -151,6 +156,7 @@ class UserService(IUserService):
 
     # Additional security validations for email
     def _validate_email_security(self, email: str):
+
         # Check for consecutive dots
         if ".." in email:
             raise DomainError("Invalid email format - consecutive dots are not allowed")
@@ -184,6 +190,7 @@ class UserService(IUserService):
         self._validate_name(payload.full_name)
 
         async with self._uow_factory() as db:
+
             # 4. Check if email already exists
             existing = await self._user_repo.read_by_email(db, payload.email)
             if existing:
@@ -228,6 +235,7 @@ class UserService(IUserService):
         self._validate_name(payload.full_name)
 
         async with self._uow_factory() as db:
+
             # 4. Check if email already exists
             existing = await self._user_repo.read_by_email(db, payload.email)
             if existing:
@@ -282,6 +290,7 @@ class UserService(IUserService):
         )
 
         async with self._uow_factory() as db:
+
             # 1. Query the users
             users = await self._user_repo.read_with_filters(
                 db=db, name=name, email=email, active=active, is_superuser=is_superuser, skip=skip, limit=limit
@@ -300,6 +309,7 @@ class UserService(IUserService):
         logger.info("Reading user by ID", extra={"retrieve_user_id": user_id})
 
         async with self._uow_factory() as db:
+
             # 1. Query the user
             user = await self._user_repo.read_by_id(db, user_id)
 
@@ -324,6 +334,7 @@ class UserService(IUserService):
         logger.info("Updating user", extra={"user_id_to_update": user_id})
 
         async with self._uow_factory() as db:
+
             # 1. Verify that the user exists
             existing_user = await self._user_repo.read_by_id(db, user_id)
             if not existing_user:
@@ -369,6 +380,7 @@ class UserService(IUserService):
         )
 
         async with self._uow_factory() as db:
+
             # 1. Verify that the user exists
             user = await self._user_repo.read_by_id(db, user_id)
             if not user:
@@ -411,6 +423,7 @@ class UserService(IUserService):
         logger.info("Requesting password change", extra={"request_by_user_id": user_id})
 
         async with self._uow_factory() as db:
+
             # 1. Verify that the user exists
             user = await self._user_repo.read_by_id(db, user_id)
             if not user:
@@ -447,6 +460,7 @@ class UserService(IUserService):
         logger.info("Adding role to user", extra={"request_by_user_id": user_id, "role_id": role_id})
 
         async with self._uow_factory() as db:
+
             # 1. Verify user exists
             user = await self._user_repo.read_by_id(db, user_id)
             if not user:
@@ -478,6 +492,7 @@ class UserService(IUserService):
         logger.info("Removing role from user", extra={"request_by_user_id": user_id, "role_id": role_id})
 
         async with self._uow_factory() as db:
+
             # 1. Verify user exists
             user = await self._user_repo.read_by_id(db, user_id)
             if not user:
@@ -515,6 +530,7 @@ class UserService(IUserService):
         logger.info("Deleting user by ID", extra={"user_id_to_delete": user_id})
 
         async with self._uow_factory() as db:
+
             # 1. Verify that the user exists
             existing_user = await self._user_repo.read_by_id(db, user_id)
             if not existing_user:

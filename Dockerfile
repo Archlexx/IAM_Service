@@ -23,6 +23,7 @@ RUN pip install --upgrade pip setuptools wheel \
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
     PORT=8000
 
 # Create non-root user
@@ -34,23 +35,17 @@ WORKDIR /app
 COPY --from=builder /wheels /wheels
 RUN pip install --no-cache-dir /wheels/*
 
-# Install curl for healthcheck and any runtime utilities
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl \
-    && rm -rf /var/lib/apt/lists/*
-
 # Copy application code
 COPY . /app
 
-# Fix permissions and switch to non-root user
-RUN chown -R app:app /app
+RUN mkdir -p /app/keys/jwt && chmod 700 /app/keys/jwt && chown -R app:app /app
 USER app
 
 EXPOSE 8000
 
-# Optional healthcheck for Docker (adjust endpoint if different)
+# Liveness only (no DB): wget/curl are not present in the slim image
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD wget -qO- --timeout=2 http://127.0.0.1:${PORT}${ROUTE_PREFIX:-/api/v1/}/health || exit 1
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/livez', timeout=2)" || exit 1
 
 # Use Gunicorn with Uvicorn workers for robustness.
 CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "app.main:app", "-w", "4", "-b", "0.0.0.0:8000", "--log-level", "info"]

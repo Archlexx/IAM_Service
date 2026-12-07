@@ -19,6 +19,8 @@
     "clients:create": "Allow creating new client applications.",
     "clients:read":   "Allow reading client applications filtering by specific criteria or unique identifiers.",
     "clients:update": "Allow updating existing client applications to modify their access scopes or other attributes.",
-    "clients:delete": "Allow deleting client applications from the system."
+    "clients:delete": "Allow deleting client applications from the system.",
+
+    "audit:read": "Allow reading the security audit trail (logins, lockouts, administrative changes)."
   }
 }

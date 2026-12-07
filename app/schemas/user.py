@@ -124,6 +124,10 @@ class UserRead(UserBase):
     require_password_change: bool = Field(
         default=False, json_schema_extra={"example": False}, description="Flag to force the user change the password"
     )
+    locked_until: Optional[datetime] = Field(
+        None,
+        description="Set while the account is temporarily locked after repeated failed logins",
+    )
 
     model_config = {"from_attributes": True}
 

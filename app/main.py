@@ -6,16 +6,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.user import router as users_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.role import router as role_router
-from app.api.routes.health import router as health_router
+from app.api.routes.health import router as health_router, probes_router
 from app.api.routes.permission import router as permission_router
 from app.api.routes.client import router as client_router
+from app.api.routes.audit import router as audit_router
+from app.api.routes.discovery import router as discovery_router
 from app.middleware.logging import access_log_middleware
 from app.middleware.context import context_middleware
 from app.middleware.auth_context import auth_context_middleware
+from app.middleware.audit import audit_middleware
 from app.middleware.exception_handler import exception_handling_middleware, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from app.db.session import get_engine
 from app.core.config import settings
+from app.core.keys import get_keyring
 from app.core.logging_config import setup_logging, configure_third_party_loggers
 from app.core.permissions_loader import Permissions
 
@@ -29,6 +33,13 @@ async def lifespan(app: FastAPI):
 
     NOTE: Database schema creation and seeding are expected to be performed by an external migration step.
     """
+
+    # Startup: fail fast on missing/invalid signing keys instead of on the first login
+    keyring = get_keyring()
+    logger.info(
+        "JWT signing configured",
+        extra={"algorithm": keyring.algorithm, "active_kid": keyring.active.kid, "published_keys": len(keyring.keys)},
+    )
 
     # Startup: verify database engine is ready
     engine = get_engine()
@@ -60,9 +71,10 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
-# Register middlewares.
+# Register middlewares (the last registered runs first).
 app.middleware("http")(access_log_middleware)
 app.middleware("http")(exception_handling_middleware)
+app.middleware("http")(audit_middleware)  # sees the final status and the principal set by auth_context
 app.middleware("http")(auth_context_middleware)
 app.middleware("http")(context_middleware)
 
@@ -79,9 +91,12 @@ async def root():
 
 
 # Include routers
+app.include_router(discovery_router)
+app.include_router(probes_router)
 app.include_router(health_router, prefix=settings.route_prefix)
 app.include_router(auth_router, prefix=settings.route_prefix)
 app.include_router(client_router, prefix=settings.route_prefix)
 app.include_router(users_router, prefix=settings.route_prefix)
 app.include_router(role_router, prefix=settings.route_prefix)
 app.include_router(permission_router, prefix=settings.route_prefix)
+app.include_router(audit_router, prefix=settings.route_prefix)

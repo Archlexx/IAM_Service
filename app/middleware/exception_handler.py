@@ -1,7 +1,14 @@
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from app.core.exceptions import EntityAlreadyExists, DomainError, RepositoryError, NotFoundError, UnauthorizedError
+from app.core.exceptions import (
+    EntityAlreadyExists,
+    DomainError,
+    RepositoryError,
+    NotFoundError,
+    UnauthorizedError,
+    TooManyRequestsError,
+)
 import logging
 import traceback
 import re
@@ -58,6 +65,7 @@ ERROR_MAP = {
     "user_exists": {"code": "APP.USR.001", "http": status.HTTP_409_CONFLICT},
     "domain_error": {"code": "APP.BIZ.001", "http": status.HTTP_400_BAD_REQUEST},
     "unauthorized": {"code": "APP.AUTH.401", "http": status.HTTP_401_UNAUTHORIZED},
+    "too_many_requests": {"code": "APP.AUTH.429", "http": status.HTTP_429_TOO_MANY_REQUESTS},
     "not_found": {"code": "APP.ERR.404", "http": status.HTTP_404_NOT_FOUND},
     "db_error": {"code": "APP.DB.001", "http": status.HTTP_500_INTERNAL_SERVER_ERROR},
     "internal": {"code": "APP.ERR.500", "http": status.HTTP_500_INTERNAL_SERVER_ERROR},
@@ -77,9 +85,13 @@ def _make_error_response(request_id: str | None, error_code: str, error_type: st
     return body
 
 
-def _json_response_with_cors(request: Request, status_code: int, content: dict) -> JSONResponse:
+def _json_response_with_cors(
+    request: Request, status_code: int, content: dict, extra_headers: dict | None = None
+) -> JSONResponse:
     """Create a JSONResponse with CORS headers"""
     headers = _get_cors_headers(request)
+    if extra_headers:
+        headers.update(extra_headers)
     return JSONResponse(status_code=status_code, content=content, headers=headers)
 
 
@@ -201,6 +213,30 @@ async def exception_handling_middleware(request: Request, call_next):
                 error_type="UNAUTHORIZED",
                 message=str(exc),
             ),
+        )
+
+    except TooManyRequestsError as exc:
+        em = ERROR_MAP["too_many_requests"]
+        logger.warning(
+            "Request throttled",
+            extra={
+                "request_id": request_id,
+                "error_code": em["code"],
+                "detail": str(exc),
+                "path": request.url.path,
+                "method": request.method,
+            },
+        )
+        return _json_response_with_cors(
+            request,
+            em["http"],
+            _make_error_response(
+                request_id=request_id,
+                error_code=em["code"],
+                error_type="TOO_MANY_REQUESTS",
+                message=str(exc),
+            ),
+            extra_headers={"Retry-After": str(exc.retry_after)},
         )
 
     except NotFoundError as exc:

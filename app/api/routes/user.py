@@ -1,9 +1,11 @@
-from fastapi import APIRouter, Depends, status, Query, Path, HTTPException
+from fastapi import APIRouter, Depends, status, Query, Path, HTTPException, Response
 from typing import List, Optional
 from uuid import UUID
 from app.schemas.user import UserCreateByAdmin, UserRead, UserUpdate, UserChangeEmail, PasswordChange
+from app.schemas.session import SessionRead
 from app.services.user import UserService
-from app.dependencies.services import get_user_service
+from app.services.auth import AuthService
+from app.dependencies.services import get_user_service, get_auth_service
 from app.dependencies.auth import get_current_principal
 from app.schemas.auth import Principal
 from app.core.permissions import requires_permission
@@ -73,6 +75,7 @@ async def read_with_filters(
     response_description="The current user",
 )
 async def get_current_user_profile(principal: Principal = Depends(get_current_principal)) -> UserRead:
+
     # Ensure the principal is a user
     if principal.kind != "user" or not principal.user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token is not a user token")
@@ -218,3 +221,59 @@ async def delete_user(
     current_user: UserRead = requires_permission(Permissions.USERS_DELETE),
 ) -> None:
     await user_service.delete(user_id)
+
+
+def _actor_id(current) -> Optional[UUID]:
+    """`requires_permission` yields a user for user tokens and the Principal for client tokens."""
+
+    if isinstance(current, Principal):
+        return current.client.id if current.client else None
+    return getattr(current, "id", None)
+
+
+# List sessions of a user
+@router.get(
+    "/{user_id}/sessions",
+    response_model=List[SessionRead],
+    status_code=status.HTTP_200_OK,
+    summary="List the sessions of a user",
+    description="**Live sessions (devices) of a user, newest first.**",
+)
+async def read_user_sessions(
+    user_id: UUID = Path(..., description="Unique user identifier"),
+    auth_service: AuthService = Depends(get_auth_service),
+    current_user: UserRead = requires_permission(Permissions.USERS_READ),
+) -> List[SessionRead]:
+    return await auth_service.list_sessions(user_id)
+
+
+# Revoke all sessions of a user
+@router.delete(
+    "/{user_id}/sessions",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Sign a user out everywhere",
+    description="**Revoke every refresh token of the user.** Issued access tokens remain valid until they expire.",
+)
+async def revoke_user_sessions(
+    user_id: UUID = Path(..., description="Unique user identifier"),
+    auth_service: AuthService = Depends(get_auth_service),
+    current_user: UserRead = requires_permission(Permissions.USERS_UPDATE),
+) -> Response:
+    await auth_service.revoke_all_sessions(user_id, actor_id=_actor_id(current_user))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# Unlock a user
+@router.post(
+    "/{user_id}/unlock",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Unlock a user",
+    description="**Clear a temporary lock caused by repeated failed logins** (and reset the failure counter).",
+)
+async def unlock_user(
+    user_id: UUID = Path(..., description="Unique user identifier"),
+    auth_service: AuthService = Depends(get_auth_service),
+    current_user: UserRead = requires_permission(Permissions.USERS_UPDATE),
+) -> Response:
+    await auth_service.unlock_account(user_id, actor_id=_actor_id(current_user))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

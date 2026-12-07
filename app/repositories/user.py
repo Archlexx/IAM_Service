@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update
 from app.models.user import User
 from app.schemas.user import UserCreateInDB, UserUpdateInDB
 from app.core.exceptions import EntityAlreadyExists, RepositoryError
@@ -12,6 +12,7 @@ from app.models.user_role import UserRole
 
 
 class UserRepository(IUserRepository):
+
     # region CREATE
 
     async def create(self, db: AsyncSession, dto: UserCreateInDB) -> User:
@@ -52,7 +53,9 @@ class UserRepository(IUserRepository):
         skip: int = 0,
         limit: int = 100,
     ) -> List[User]:
+
         try:
+
             query = select(User)
 
             if name is not None:
@@ -76,7 +79,9 @@ class UserRepository(IUserRepository):
             raise RepositoryError(f"Error retrieving users with filters: {str(e)}") from e
 
     async def read_by_id(self, db: AsyncSession, user_id: UUID) -> Optional[User]:
+
         try:
+
             result = await db.execute(select(User).where(User.id == user_id))
             return result.scalar_one_or_none()
 
@@ -84,7 +89,9 @@ class UserRepository(IUserRepository):
             raise RepositoryError(f"Error retrieving user by ID: {str(e)}") from e
 
     async def read_by_email(self, db: AsyncSession, email: str) -> Optional[User]:
+
         try:
+
             result = await db.execute(select(User).where(User.email == email))
             return result.scalar_one_or_none()
 
@@ -96,7 +103,9 @@ class UserRepository(IUserRepository):
     # region UPDATE
 
     async def update(self, db: AsyncSession, user_id: UUID, update_data: UserUpdateInDB) -> User:
+
         try:
+
             user = await self.read_by_id(db, user_id)
 
             if hasattr(update_data, "model_dump"):
@@ -115,10 +124,14 @@ class UserRepository(IUserRepository):
             raise RepositoryError(f"Error updating user: {str(e)}") from e
 
     async def update_last_login(self, db: AsyncSession, user_id: UUID) -> User:
+
         try:
+
             user = await self.read_by_id(db, user_id)
 
             user.last_login = datetime.now(timezone.utc)
+            user.failed_login_attempts = 0
+            user.locked_until = None
 
             await db.flush()
             await db.refresh(user)
@@ -127,8 +140,48 @@ class UserRepository(IUserRepository):
         except Exception as e:
             raise RepositoryError(f"Error updating last_login: {str(e)}") from e
 
-    async def assign_role(self, db: AsyncSession, user_id: UUID, role_id: UUID) -> User:
+    async def register_failed_login(
+        self, db: AsyncSession, user_id: UUID, max_attempts: int, lockout: timedelta
+    ) -> tuple[int, Optional[datetime]]:
+
         try:
+
+            # Atomic increment: concurrent failures from several workers must all count
+            result = await db.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(failed_login_attempts=User.failed_login_attempts + 1)
+                .returning(User.failed_login_attempts)
+            )
+            attempts = result.scalar_one()
+
+            locked_until = None
+            if max_attempts > 0 and attempts >= max_attempts:
+                locked_until = datetime.now(timezone.utc) + lockout
+                await db.execute(
+                    update(User).where(User.id == user_id).values(locked_until=locked_until, failed_login_attempts=0)
+                )
+
+            await db.flush()
+            return attempts, locked_until
+
+        except Exception as e:
+            raise RepositoryError(f"Error registering failed login: {str(e)}") from e
+
+    async def unlock(self, db: AsyncSession, user_id: UUID) -> None:
+
+        try:
+
+            await db.execute(update(User).where(User.id == user_id).values(locked_until=None, failed_login_attempts=0))
+            await db.flush()
+
+        except Exception as e:
+            raise RepositoryError(f"Error unlocking user: {str(e)}") from e
+
+    async def assign_role(self, db: AsyncSession, user_id: UUID, role_id: UUID) -> User:
+
+        try:
+
             await db.execute(UserRole.__table__.insert().values(user_id=user_id, role_id=role_id))
             await db.flush()
 
@@ -141,7 +194,9 @@ class UserRepository(IUserRepository):
             raise RepositoryError(f"Error adding role to user: {str(e)}") from e
 
     async def remove_role(self, db: AsyncSession, user_id: UUID, role_id: UUID) -> User:
+
         try:
+
             user = await self.read_by_id(db, user_id)
 
             # Delete association if exists
@@ -163,6 +218,7 @@ class UserRepository(IUserRepository):
     # region CHECK
 
     async def has_role(self, db: AsyncSession, user_id: UUID, role_id: UUID) -> bool:
+
         try:
             result = await db.execute(
                 select(UserRole.__table__).where(
@@ -180,6 +236,7 @@ class UserRepository(IUserRepository):
     # region DELETE
 
     async def delete(self, db: AsyncSession, user_id: UUID) -> None:
+
         try:
             await db.execute(delete(User).where(User.id == user_id))
 
