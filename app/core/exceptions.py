@@ -41,3 +41,13 @@ class UnauthorizedError(Exception):
 
     def __init__(self, message: str = "Unauthorized"):
         super().__init__(message)
+
+
+class TooManyRequestsError(Exception):
+    """Temporarily rejected because of repeated failures (HTTP 429)."""
+
+    status_code = 429
+
+    def __init__(self, message: str = "Too many requests", retry_after: int = 60):
+        super().__init__(message)
+        self.retry_after = max(1, int(retry_after))

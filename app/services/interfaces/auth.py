@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import List, Optional
 from uuid import UUID
 
 from app.schemas.auth import TokenPair, UserAndToken
+from app.schemas.session import SessionRead
 from app.schemas.user import UserRead
 
 
@@ -49,3 +50,19 @@ class IAuthService(ABC):
     async def client_credentials(self, client_id: UUID, client_secret: str) -> dict:
         """Issue an access token for a confidential client (client credentials grant)."""
         pass
+
+    @abstractmethod
+    async def list_sessions(self, user_id: UUID, current_jti: Optional[UUID] = None) -> List[SessionRead]:
+        """List the live sessions (active refresh tokens) of a user."""
+
+    @abstractmethod
+    async def revoke_session(self, user_id: UUID, session_id: UUID, actor_id: Optional[UUID] = None) -> None:
+        """Revoke a single session of a user."""
+
+    @abstractmethod
+    async def revoke_all_sessions(self, user_id: UUID, actor_id: UUID) -> None:
+        """Revoke every session of a user on behalf of an administrator."""
+
+    @abstractmethod
+    async def unlock_account(self, user_id: UUID, actor_id: UUID) -> None:
+        """Clear a temporary login lock."""

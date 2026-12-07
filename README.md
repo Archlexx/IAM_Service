@@ -27,7 +27,7 @@
 ---
 ## DEEP WIKI
 
-https://deepwiki.com/AI-Iex/IAM_Service
+https://deepwiki.com/archlexx/IAM_Service
 
 ## 🌟 Overview
 
@@ -47,11 +47,16 @@ This IAM Service is a lightweight, personal version derived from a real professi
 ### 🔒 Security & Authentication
 
 - **JWT-based Authentication** with access and refresh tokens
-- **Secure Password Hashing** using Argon2 and bcrypt
-- **Refresh Token Rotation** with blacklist support and multiplatform
+- **Asymmetric Signing (ES256/RS256)** with `kid`, published **JWKS** and zero-downtime key rotation
+- **Issuer/Audience Validation** (`iss`, `aud`) so other APIs can safely accept IAM tokens
+- **Secure Password Hashing** using Argon2id
+- **Refresh Token Rotation** with reuse detection (replaying a rotated token revokes the whole family)
+- **Account Lockout** after repeated failed logins (`429` + `Retry-After`) with admin unlock
+- **Session Management**: list/revoke own devices, admin "sign out everywhere"
+- **Security Audit Trail** persisted in PostgreSQL (logins, lockouts, admin mutations)
 - **Machine-to-Machine (M2M) Authentication** for client applications
 - **Password Policies** with customizable business rules
-- **Cookie-based Refresh Tokens** with HTTP-only and secure flags
+- **Cookie-based Refresh Tokens** with HTTP-only and secure flags (optional cookie-only mode)
 
 ### 👥 User Management
 
@@ -225,8 +230,8 @@ IAM_Service/
 
 ### Security
 
-- **[python-jose](https://github.com/mpdavis/python-jose)** - JWT implementation
-- **[passlib](https://passlib.readthedocs.io/)** - Password hashing (Argon2, bcrypt)
+- **[PyJWT](https://pyjwt.readthedocs.io/)** + **[cryptography](https://cryptography.io/)** - JWT signing/verification (ES256/RS256) and JWKS
+- **[pwdlib](https://frankie567.github.io/pwdlib/)** - Password hashing (Argon2id, compatible with existing hashes)
 - **[python-multipart](https://github.com/andrew-d/python-multipart)** - Form data parsing
 
 ### Testing
@@ -263,7 +268,7 @@ IAM_Service/
 1. **Clone the repository**
 
 ```bash
-git clone https://github.com/AI-Iex/IAM_Service.git
+git clone https://github.com/archlexx/IAM_Service.git
 cd IAM_Service
 ```
 
@@ -287,11 +292,23 @@ DATABASE_URL=postgresql+asyncpg://iam_user:password@db:5432/iam_db
 TEST_DATABASE_URL=postgresql+asyncpg://iam_user:password@db_test:5432/iam_db_test
 
 # Security
-JWT_SECRET_KEY=your-super-secret-jwt-key-change-this
-JWT_ALGORITHM=HS256
+JWT_ALGORITHM=ES256                 # ES256 (recommended) | RS256 | HS256 (legacy, needs JWT_SECRET_KEY)
+JWT_KEYS_DIR=keys/jwt               # <kid>.pem private keys; create with scripts/generate_jwt_key.py
+JWT_AUTO_GENERATE_KEY=false         # true only for local development
+JWT_ISSUER=http://localhost:8000    # public base URL, used as `iss`
+JWT_AUDIENCE=iam-service            # `aud` this service requires
+JWT_EXTRA_AUDIENCES=[]              # e.g. ["nexus-api"] for downstream APIs
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_SECRET=your-super-secret-refresh-key-change-this
 REFRESH_TOKEN_EXPIRE_DAYS=7
+REFRESH_TOKEN_IN_BODY=true          # false = HttpOnly cookie only
+
+# Account protection
+ALLOW_SELF_REGISTRATION=true
+EMAIL_DOMAIN_RESTRICTION=true       # enforce business_rules.json valid_domains
+LOGIN_MAX_FAILED_ATTEMPTS=5         # 0 disables lockout
+LOGIN_LOCKOUT_MINUTES=15
+AUDIT_ENABLED=true
 
 # Superuser (will be created on first startup if enabled)
 CREATE_SUPERUSER_ON_STARTUP=true
@@ -378,12 +395,14 @@ uvicorn app.main:app --reload --port 8000
 
 #### 🔐 Authentication (`/api/v1/auth`)
 
-- `POST /auth` - Register new user
+- `POST /auth` - Register new user (disable with `ALLOW_SELF_REGISTRATION=false`)
 - `POST /auth/login` - Login and get tokens
 - `POST /auth/refresh` - Refresh access token
 - `POST /auth/logout` - Logout and invalidate token
 - `POST /auth/logout_all_devices` - Logout and invalidate all refresh tokens
 - `POST /auth/client` - Client credentials authentication
+- `GET /auth/sessions` - List my live sessions (devices)
+- `DELETE /auth/sessions/{session_id}` - Revoke one of my sessions
 
 #### 👥 Users (`/api/v1/users`)
 
@@ -397,6 +416,9 @@ uvicorn app.main:app --reload --port 8000
 - `PUT /users/{user_id}/password` - Change user password
 - `POST /users/{user_id}/roles/{role_id}` - Assign role to user
 - `DELETE /users/{user_id}/roles/{role_id}` - Remove role from user
+- `GET /users/{user_id}/sessions` - List the sessions of a user
+- `DELETE /users/{user_id}/sessions` - Sign a user out everywhere
+- `POST /users/{user_id}/unlock` - Clear a temporary login lock
 
 #### 🎭 Roles (`/api/v1/roles`)
 
@@ -430,6 +452,38 @@ uvicorn app.main:app --reload --port 8000
 #### ❤️ Health (`/api/v1/health`)
 
 - `GET /health` - Health check endpoint
+- `GET /livez` - Liveness probe (process only, unversioned)
+- `GET /readyz` - Readiness probe (database reachable, `503` otherwise, unversioned)
+
+#### 🧾 Audit (`/api/v1/audit`)
+
+- `GET /audit/events` - Query the audit trail (`audit:read`); filters: `event_type` (prefix), `outcome`, `actor_id`, `subject_id`, `since`, `until`
+
+#### 🔑 Discovery (unversioned)
+
+- `GET /.well-known/jwks.json` - Public signing keys
+- `GET /.well-known/oauth-authorization-server` - RFC 8414 metadata (issuer, `jwks_uri`, token endpoint)
+
+### Validating IAM tokens from another API
+
+Access tokens are signed with the active key (`kid` header) and carry `iss`, `aud`, `sub`, `type` (`user`/`client`),
+`permissions`, `is_superuser` and `jti`. A resource server only needs the discovery document; for example in ASP.NET Core:
+
+```csharp
+builder.Services.AddAuthentication().AddJwtBearer(o =>
+{
+    o.MetadataAddress = "http://iam:8000/.well-known/oauth-authorization-server";
+    o.TokenValidationParameters.ValidIssuer = "http://iam:8000";
+    o.TokenValidationParameters.ValidAudience = "nexus-api"; // listed in JWT_EXTRA_AUDIENCES
+});
+```
+
+### Signing key rotation
+
+1. `python scripts/generate_jwt_key.py --kid es256-2026-06` (or `--stdout` to create a Kubernetes Secret)
+2. Deploy with both keys present: the new one is published in the JWKS but does not sign yet
+3. Set `JWT_ACTIVE_KEY_ID=es256-2026-06` and deploy: new tokens use the new key, old ones still verify
+4. Remove the old key after `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` (+ resource-server JWKS cache)
 
 ### Interactive Documentation
 
@@ -529,7 +583,7 @@ Contributions are welcome! This project is open for improvements, bug fixes, and
 
 ### Reporting Issues
 
-Found a bug or have a suggestion? Please [open an issue](https://github.com/AI-Iex/IAM_Service/issues) with:
+Found a bug or have a suggestion? Please [open an issue](https://github.com/archlexx/IAM_Service/issues) with:
 
 - Clear description of the problem/suggestion
 - Steps to reproduce (for bugs)
@@ -543,12 +597,12 @@ Found a bug or have a suggestion? Please [open an issue](https://github.com/AI-I
 **Alejandro Sastre**
 
 - Email: alexsastre099@gmail.com
-- GitHub: [@AI-Iex](https://github.com/AI-Iex)
+- GitHub: [@archlexx](https://github.com/archlexx)
 
 <div align="center">
 
 **[⬆ Back to Top](#-iam-service)**
 
-By [Alejandro Sastre](https://github.com/AI-Iex)
+By [Alejandro Sastre](https://github.com/archlexx)
 
 </div>

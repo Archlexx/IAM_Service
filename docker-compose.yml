@@ -3,6 +3,8 @@ services:
     image: postgres:15-alpine
     container_name: iam_db
     restart: unless-stopped
+    profiles:
+      - with-db  # Development with internal DB only
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -85,12 +87,12 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://postgres:admin@db:5432/${POSTGRES_DB}
-    depends_on:
-      - db
+      DATABASE_URL: ${DATABASE_URL}
+    volumes:
+      - jwt_keys:/app/keys/jwt  # signing keys survive container recreation
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:${PORT:-8000}/${SERVICE_VERSION:-1.0}/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -122,9 +124,6 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
     command: ["python", "scripts/migrate_and_seed.py"]
-    depends_on:
-      db:
-        condition: service_healthy
     restart: "no"
     deploy:
       resources:
@@ -206,6 +205,11 @@ services:
       - backend
 
 volumes:
+  jwt_keys:
+    driver: local
+    labels:
+      com.iam-service.description: "JWT signing keys (development; use a Secret in production)"
+
   db_data:
     driver: local
     labels:

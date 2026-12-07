@@ -27,5 +27,12 @@ env
 .DS_Store
 *.log
 
+# Secrets
+.env
+*.env
+.env.*
+!.env.ci
+keys/
+
 # Docker files
 Dockerfile.*

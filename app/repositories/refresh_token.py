@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
@@ -9,6 +9,7 @@ from app.models.refresh_token import RefreshToken
 
 
 class RefreshTokenRepository(IRefreshTokenRepository):
+
     async def create_refresh_token(
         self,
         db: AsyncSession,
@@ -78,3 +79,18 @@ class RefreshTokenRepository(IRefreshTokenRepository):
         q = update(RefreshToken).where(RefreshToken.jti == jti).values(last_used_at=used_at)
         await db.execute(q)
         await db.flush()
+
+    async def list_active_for_user(self, db: AsyncSession, user_id: UUID) -> List[RefreshToken]:
+        """Non-revoked, non-expired refresh tokens of a user (one per live session), newest first"""
+
+        q = (
+            select(RefreshToken)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.revoked.is_(False),
+                RefreshToken.expires_at > datetime.now(timezone.utc),
+            )
+            .order_by(RefreshToken.issued_at.desc())
+        )
+        res = await db.execute(q)
+        return list(res.scalars().all())

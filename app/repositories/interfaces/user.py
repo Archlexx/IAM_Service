@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta
 from typing import Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.user import User
@@ -7,6 +8,7 @@ from uuid import UUID
 
 
 class IUserRepository(ABC):
+
     @abstractmethod
     async def create(self, db: AsyncSession, dto: UserCreateInDB) -> User:
         """Create user returning the created user object."""
@@ -44,7 +46,22 @@ class IUserRepository(ABC):
 
     @abstractmethod
     async def update_last_login(self, db: AsyncSession, user_id: UUID) -> User:
-        """Update the last login timestamp for a user."""
+        """Update the last login timestamp for a user and clear failed-login counters."""
+        pass
+
+    @abstractmethod
+    async def register_failed_login(
+        self, db: AsyncSession, user_id: UUID, max_attempts: int, lockout: timedelta
+    ) -> tuple[int, Optional[datetime]]:
+        """Count a failed password; lock the account when `max_attempts` is reached.
+
+        Returns (attempts counted, locked_until or None).
+        """
+        pass
+
+    @abstractmethod
+    async def unlock(self, db: AsyncSession, user_id: UUID) -> None:
+        """Clear a temporary lock and the failed-login counter."""
         pass
 
     @abstractmethod

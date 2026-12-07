@@ -222,8 +222,8 @@ IAM_Service/
 
 ### Seguridad
 
-- **[python-jose](https://github.com/mpdavis/python-jose)** - Implementación JWT
-- **[passlib](https://passlib.readthedocs.io/)** - Hash de contraseñas (Argon2, bcrypt)
+- **[PyJWT](https://pyjwt.readthedocs.io/)** + **[cryptography](https://cryptography.io/)** - Firma/verificacion JWT (ES256/RS256) y JWKS
+- **[pwdlib](https://frankie567.github.io/pwdlib/)** - Hash de contraseñas (Argon2id, compatible con los hashes existentes)
 - **[python-multipart](https://github.com/andrew-d/python-multipart)** - Análisis de datos de formulario
 
 ### Testing
@@ -260,7 +260,7 @@ IAM_Service/
 1. **Clonar el repositorio**
 
 ```bash
-git clone https://github.com/AI-Iex/IAM_Service.git
+git clone https://github.com/archlexx/IAM_Service.git
 cd IAM_Service
 ```
 
@@ -284,11 +284,23 @@ DATABASE_URL=postgresql+asyncpg://iam_user:password@db:5432/iam_db
 TEST_DATABASE_URL=postgresql+asyncpg://iam_user:password@db_test:5432/iam_db_test
 
 # Seguridad
-JWT_SECRET_KEY=tu-super-secreto-jwt-key-cambia-esto
-JWT_ALGORITHM=HS256
+JWT_ALGORITHM=ES256                 # ES256 (recomendado) | RS256 | HS256 (legado, requiere JWT_SECRET_KEY)
+JWT_KEYS_DIR=keys/jwt               # claves privadas <kid>.pem; genera con scripts/generate_jwt_key.py
+JWT_AUTO_GENERATE_KEY=false         # true solo en desarrollo local
+JWT_ISSUER=http://localhost:8000    # URL publica, claim `iss`
+JWT_AUDIENCE=iam-service            # `aud` que exige este servicio
+JWT_EXTRA_AUDIENCES=[]              # p. ej. ["nexus-api"] para APIs que aceptan estos tokens
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_SECRET=tu-super-secreto-refresh-key-cambia-esto
 REFRESH_TOKEN_EXPIRE_DAYS=7
+REFRESH_TOKEN_IN_BODY=true          # false = solo cookie HttpOnly
+
+# Proteccion de cuentas
+ALLOW_SELF_REGISTRATION=true
+EMAIL_DOMAIN_RESTRICTION=true
+LOGIN_MAX_FAILED_ATTEMPTS=5         # 0 desactiva el bloqueo
+LOGIN_LOCKOUT_MINUTES=15
+AUDIT_ENABLED=true
 
 # Superusuario (se creará en el primer inicio si está habilitado)
 CREATE_SUPERUSER_ON_STARTUP=true
@@ -526,7 +538,7 @@ python scripts/tools_generator.py --format json
 
 ### Reportar Issues
 
-¿Encontraste un bug o tienes una sugerencia? Por favor [abre un issue](https://github.com/AI-Iex/IAM_Service/issues) con:
+¿Encontraste un bug o tienes una sugerencia? Por favor [abre un issue](https://github.com/archlexx/IAM_Service/issues) con:
 
 - Descripción clara del problema/sugerencia
 - Pasos para reproducir (para bugs)
@@ -540,7 +552,7 @@ python scripts/tools_generator.py --format json
 **Alejandro Sastre**
 
 - Email: alexsastre099@gmail.com
-- GitHub: [@AI-Iex](https://github.com/AI-Iex)
+- GitHub: [@archlexx](https://github.com/archlexx)
 
 ---
 
@@ -548,6 +560,6 @@ python scripts/tools_generator.py --format json
 
 **[⬆ Volver Arriba](#-iam-service)**
 
-Por [Alejandro Sastre](https://github.com/AI-Iex)
+Por [Alejandro Sastre](https://github.com/archlexx)
 
 </div>

@@ -1,20 +1,31 @@
-fastapi
-uvicorn[standard]
-gunicorn[standard]
-sqlalchemy
-alembic
-psycopg2-binary
-python-jose[cryptography]
-passlib[bcrypt]
-passlib[Argon2]
-pydantic
-pydantic[email]
-pydantic-settings
-python-dotenv
-pytest
-pytest-anyio
-pytest-cov
-asyncpg
-jsonschema
-python-multipart
-httpx
+# Pinned for reproducible builds. Bump deliberately (Renovate/Dependabot) and re-run the suite.
+
+# Web
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+gunicorn==27.0.1
+python-multipart==0.0.34
+
+# Data
+# SQLAlchemy 2.1 maps postgresql:// to psycopg (v3) and no longer pulls greenlet; stay on 2.0 until migrated.
+SQLAlchemy[asyncio]==2.0.59
+alembic==1.20.1
+asyncpg==0.32.0
+psycopg2-binary==2.9.13
+
+# Settings / validation
+pydantic[email]==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+jsonschema==4.26.0
+
+# Security
+PyJWT[crypto]==2.15.1
+cryptography==51.0.1
+pwdlib[argon2]==0.4.2
+
+# Tests (the test image reuses the runtime image)
+pytest==9.2.0
+pytest-cov==7.1.0
+anyio==4.16.0
+httpx==0.29.0

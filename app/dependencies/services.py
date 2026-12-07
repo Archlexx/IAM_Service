@@ -7,6 +7,7 @@ from app.repositories.client import ClientRepository
 from app.repositories.permission import PermissionRepository
 from app.repositories.auth import AuthRepository
 from app.repositories.health import HealthRepository
+from app.repositories.audit import AuditRepository
 
 from app.repositories.interfaces.user import IUserRepository
 from app.repositories.interfaces.refresh_token import IRefreshTokenRepository
@@ -15,6 +16,7 @@ from app.repositories.interfaces.client import IClientRepository
 from app.repositories.interfaces.permission import IPermissionRepository
 from app.repositories.interfaces.auth import IAuthRepository
 from app.repositories.interfaces.health import IHealthRepository
+from app.repositories.interfaces.audit import IAuditRepository
 
 from app.services.user import UserService
 from app.services.auth import AuthService
@@ -22,6 +24,7 @@ from app.services.role import RoleService
 from app.services.health import HealthService
 from app.services.permission import PermissionService
 from app.services.client import ClientService
+from app.services.audit import AuditService
 
 from app.services.interfaces.user import IUserService
 from app.services.interfaces.auth import IAuthService
@@ -29,6 +32,7 @@ from app.services.interfaces.role import IRoleService
 from app.services.interfaces.health import IHealthService
 from app.services.interfaces.permission import IPermissionService
 from app.services.interfaces.client import IClientService
+from app.services.interfaces.audit import IAuditService
 
 from app.db.interfaces.unit_of_work import IUnitOfWork
 from app.db.unit_of_work import get_uow_factory, UnitOfWorkFactory
@@ -79,6 +83,12 @@ def get_health_repository() -> IHealthRepository:
     return HealthRepository()
 
 
+# Audit repository
+def get_audit_repository() -> IAuditRepository:
+    """Get audit repository instance."""
+    return AuditRepository()
+
+
 # endregion REPOSITORIES
 
 # region SERVICES
@@ -119,6 +129,7 @@ def get_auth_service(
     user_repo: IUserRepository = Depends(get_user_repository),
     client_repo: IClientRepository = Depends(get_client_repository),
     auth_repo: IAuthRepository = Depends(get_auth_repository),
+    audit_repo: IAuditRepository = Depends(get_audit_repository),
     uow_factory: UnitOfWorkFactory = Depends(get_uow_factory),
 ) -> IAuthService:
     """Get auth service instance."""
@@ -127,8 +138,18 @@ def get_auth_service(
         refresh_token_repo=repo,
         client_repo=client_repo,
         auth_repo=auth_repo,
+        audit_repo=audit_repo,
         uow_factory=uow_factory,
     )
+
+
+# Audit service
+def get_audit_service(
+    repo: IAuditRepository = Depends(get_audit_repository),
+    uow_factory: UnitOfWorkFactory = Depends(get_uow_factory),
+) -> IAuditService:
+    """Get audit service instance."""
+    return AuditService(audit_repo=repo, uow_factory=uow_factory)
 
 
 # Health service

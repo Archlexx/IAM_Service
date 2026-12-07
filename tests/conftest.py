@@ -87,6 +87,7 @@ async def engine():
         import app.models.permission  # noqa: F401
         import app.models.role_permission  # noqa: F401
         import app.models.refresh_token  # noqa: F401
+        import app.models.audit_event  # noqa: F401
 
         await conn.run_sync(Base.metadata.create_all)
 

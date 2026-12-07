@@ -8,6 +8,7 @@ from app.models.refresh_token import RefreshToken
 
 
 class IRefreshTokenRepository(ABC):
+
     @abstractmethod
     async def create_refresh_token(
         self,
@@ -46,3 +47,7 @@ class IRefreshTokenRepository(ABC):
         self, db: AsyncSession, jti: UUID, used_at: Optional[datetime] = None
     ) -> None:
         """Update last_used_at for a refresh token"""
+
+    @abstractmethod
+    async def list_active_for_user(self, db: AsyncSession, user_id: UUID) -> list[RefreshToken]:
+        """Non-revoked, non-expired refresh tokens of a user (one per live session), newest first"""

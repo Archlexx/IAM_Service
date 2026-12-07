@@ -8,6 +8,10 @@
 .env.*.local
 !.env.ci
 
+# JWT signing keys (generated with scripts/generate_jwt_key.py)
+keys/
+*.pem
+
 # Python
 __pycache__/
 *.pyc

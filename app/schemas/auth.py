@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
-from typing import List, Optional
+from typing import List, Optional, Union
 from uuid import UUID
 from app.schemas.user import UserRead
 from app.schemas.user import UserReadDetailed
@@ -20,12 +20,16 @@ class LoginRequest(BaseModel):
 
 
 class TokenPayload(BaseModel):
+    """Claims of an access token issued by this service."""
+
+    iss: str
+    aud: Union[str, List[str]]
     sub: str
     exp: int
     iat: int
     jti: UUID
     type: str = Field(default="user", description="Token type: 'user' or 'client'")
-    roles: Optional[List[str]] = []
+    permissions: List[str] = Field(default_factory=list, description="Effective permissions (`resource:action`)")
     is_superuser: Optional[bool] = False
     client_id: Optional[str] = None
     require_password_change: Optional[bool] = False
@@ -46,7 +50,7 @@ class AuthResponse(BaseModel):
 
 
 class UserAndToken(BaseModel):
-    user: UserReadDetailed
+    user: UserRead
     token: TokenPair
 
 
