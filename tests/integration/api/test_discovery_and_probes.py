@@ -67,7 +67,7 @@ async def test_livez_does_not_depend_on_the_database(async_client: AsyncClient, 
     async def boom(self):
         raise RuntimeError("database down")
 
-    monkeypatch.setattr(HealthService, "check_health", boom)
+    monkeypatch.setattr(HealthService, "check_readiness", boom)
 
     live = await async_client.get("/livez")
     assert live.status_code == 200 and live.json() == {"status": "ok"}

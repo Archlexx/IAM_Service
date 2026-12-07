@@ -16,12 +16,24 @@ probes_router = APIRouter(tags=["Health"])
     "",
     status_code=status.HTTP_200_OK,
     response_model=HealthCheckResponse,
-    summary="Health check",
-    description="**Check the health status of the service and its dependencies.**",
+    summary="Service health check",
+    description="**Check the health status of the backend service only.**",
 )
 async def health_check(health_service: HealthService = Depends(get_health_service)) -> HealthCheckResponse:
-    """Return service health summary."""
+    """Return backend service health summary."""
     return await health_service.check_health()
+
+
+@router.get(
+    "/ready",
+    status_code=status.HTTP_200_OK,
+    response_model=HealthCheckResponse,
+    summary="Readiness check",
+    description="**Check the health status of backend dependencies, including the database.**",
+)
+async def readiness_check(health_service: HealthService = Depends(get_health_service)) -> HealthCheckResponse:
+    """Return readiness health summary."""
+    return await health_service.check_readiness()
 
 
 @probes_router.get(
@@ -42,7 +54,7 @@ async def livez() -> dict:
 )
 async def readyz(response: Response, health_service: HealthService = Depends(get_health_service)) -> dict:
     try:
-        health = await health_service.check_health()
+        health = await health_service.check_readiness()
         ready = health.status == "healthy"
         checks = {name: check.status for name, check in health.checks.items()}
     except Exception:
