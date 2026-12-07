@@ -20,12 +20,68 @@ from app.services.auth import AuthService
 from app.dependencies.services import get_user_service, get_auth_service
 from app.dependencies.auth import get_current_principal, get_current_principal_optional
 from app.schemas.auth import Principal
+from app.schemas.session import SessionRead
 from app.core.security import decode_token
-from app.core.exceptions import UnauthorizedError
+from app.core.exceptions import TooManyRequestsError, UnauthorizedError
+from typing import List
 import logging
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Auth"])
+
+REFRESH_COOKIE = "refresh"
+
+
+def _refresh_cookie_path() -> str:
+    # Scoped to /auth so refresh, logout and sessions receive it, and nothing else does
+    return f"{settings.route_prefix}/auth"
+
+
+def _set_refresh_cookie(response: Response, token: TokenPair) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE,
+        value=f"{token.refresh_token}::{token.jti}",  # Token + JTI for tracking
+        httponly=True,  # Prevent access via JavaScript for more security
+        secure=not settings.is_development,  # Only over HTTPS
+        samesite="lax",  # Protection against CSRF
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
+        path=_refresh_cookie_path(),
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    # Must match the path used when setting it, otherwise browsers keep the cookie
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=_refresh_cookie_path(),
+        secure=not settings.is_development,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _body_token(token: TokenPair) -> TokenPair:
+    """Hide the refresh token from JSON bodies when the deployment relies only on the HttpOnly cookie."""
+
+    if settings.REFRESH_TOKEN_IN_BODY:
+        return token
+    return token.model_copy(update={"refresh_token": None})
+
+
+def _session_from_cookie(request: Request) -> Optional[UUID]:
+    raw = request.cookies.get(REFRESH_COOKIE)
+    if not raw or "::" not in raw:
+        return None
+    try:
+        return UUID(raw.split("::", 1)[1])
+    except ValueError:
+        return None
+
+
+def _require_user(principal: Principal) -> Principal:
+    if principal.kind != "user" or not principal.user:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only user tokens have sessions")
+    return principal
 
 
 # Register new user
@@ -34,12 +90,16 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user",
-    description="**Register a new user, necessary fields:**\n "
-    "- `Email`: The user's email address. **Valid domains**: gmail.com, yahoo.com, outlook.com, hotmail.com\n"
+    description="**Register a new user (public sign-up, can be disabled with `ALLOW_SELF_REGISTRATION=false`):**\n "
+    "- `Email`: The user's email address. Domains are restricted by `email_policy.valid_domains` unless "
+    "`EMAIL_DOMAIN_RESTRICTION=false`.\n"
     "- `Full name`: The user's name and surname. **Min length**: 2 characters\n"
     "- `Password`: The user's password. **Validation**: Min length 8 characters, 1 uppercase, 1 number and 1 special character are required.",
+    responses={403: {"description": "Self-registration is disabled"}},
 )
 async def create_user(payload: UserRegister, user_service: UserService = Depends(get_user_service)) -> UserRead:
+    if not settings.ALLOW_SELF_REGISTRATION:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Self-registration is disabled")
     return await user_service.register_user(payload)
 
 
@@ -60,6 +120,7 @@ async def login_user(
     request: Request = None,
     auth_service: AuthService = Depends(get_auth_service),
 ) -> UserAndToken:
+
     # Obtain the User IP and the User device info (agent)
     ip = request.client.host if request and request.client else None
     ua = request.headers.get("user-agent") if request else None
@@ -67,22 +128,10 @@ async def login_user(
     # Call the auth service to log in
     login_response = await auth_service.login(form_data.username, form_data.password, ip=ip, user_agent=ua)
 
-    token = login_response.token
-
     # Create and set the refresh token cookie
-    response.set_cookie(
-        key="refresh",  # Name of the cookie
-        value=f"{token.refresh_token}::{token.jti}",  # Token + JTI for tracking
-        httponly=True,  # Prevent access via JavaScript for more security
-        secure=not settings.is_development,  # Only over HTTPS
-        samesite="lax",  # Protection against CSRF
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,  # Expiration time in seconds
-        path=(
-            f"{settings.route_prefix}/auth" if settings.is_development else f"{settings.route_prefix}/auth/refresh"
-        ),  # Only send to specific routes
-    )
+    _set_refresh_cookie(response, login_response.token)
 
-    return login_response
+    return login_response.model_copy(update={"token": _body_token(login_response.token)})
 
 
 # Log out
@@ -102,6 +151,7 @@ async def logout_user(
     auth_service: AuthService = Depends(get_auth_service),
     response: Response = None,
 ):
+
     refresh_token = None
 
     # 1️. Try to get the refresh token from cookie
@@ -145,16 +195,16 @@ async def logout_user(
 
     # Otherwise, revoke by raw token (e.g. Swagger without jti)
     else:
+
         if not raw:
             return Response(status_code=status.HTTP_400_BAD_REQUEST)
 
         await auth_service.revoke_refresh_token_by_raw(raw)
 
-    # 6️. Clean up cookie if present
-    if response:
-        response.delete_cookie("refresh")
-
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    # 6️. Clean up cookie if present (on the response actually returned)
+    result = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_refresh_cookie(result)
+    return result
 
 
 # Log out all devices
@@ -175,9 +225,9 @@ async def logout_all_devices_handler(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     await auth_service.logout_all_devices(principal.user.id)
-    if response:
-        response.delete_cookie("refresh")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    result = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_refresh_cookie(result)
+    return result
 
 
 # Refresh
@@ -201,6 +251,7 @@ async def refresh_token(
     body: Optional[LogoutRequest] = None,
     auth_service: AuthService = Depends(get_auth_service),
 ) -> UserAndToken:
+
     raw = None
     jti = None
     jti_uuid = None
@@ -251,19 +302,9 @@ async def refresh_token(
     token: TokenPair = refresh_response.token
 
     # 7. Rotate cookie for security
-    response.set_cookie(
-        key="refresh",  # Name of the cookie
-        value=f"{token.refresh_token}::{token.jti}",  # Token + JTI for tracking
-        httponly=True,  # Prevent access via JavaScript for more security
-        secure=not settings.is_development,  # Only over HTTPS
-        samesite="lax",  # Protection against CSRF
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,  # Expiration time in seconds
-        path=(
-            f"{settings.route_prefix}/auth" if settings.is_development else f"{settings.route_prefix}/auth/refresh"
-        ),  # Only send to specific routes
-    )
+    _set_refresh_cookie(response, token)
 
-    return refresh_response
+    return refresh_response.model_copy(update={"token": _body_token(token)})
 
 
 # Token endpoint (for Swagger / dev tools)
@@ -327,12 +368,16 @@ async def token_endpoint(
         elif grant_type == "password":
             # User authentication
             res = await auth_service.login(form_data.username, form_data.password, ip=ip, user_agent=ua)
-            return res.token
+            return _body_token(res.token)
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported grant_type: {grant_type}")
 
     except HTTPException:
         raise
+    except TooManyRequestsError as e:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e), headers={"Retry-After": str(e.retry_after)}
+        )
     except UnauthorizedError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e), headers={"WWW-Authenticate": "Bearer"}
@@ -362,6 +407,7 @@ async def token_endpoint(
 async def authenticate_client(
     payload: ClientAuthRequest, auth_service: AuthService = Depends(get_auth_service)
 ) -> ClientAuthResponse:
+
     # Validate grant_type
     if payload.grant_type != "client_credentials":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported grant_type")
@@ -374,3 +420,38 @@ async def authenticate_client(
         return ClientAuthResponse(client_id=payload.client_id, token=token)
     except Exception:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid client credentials")
+
+
+# Sessions of the current user
+@router.get(
+    "/sessions",
+    response_model=List[SessionRead],
+    status_code=status.HTTP_200_OK,
+    summary="List my sessions",
+    description="**Live sessions (devices) of the current user, newest first.** "
+    "`current` marks the session of the `refresh` cookie sent with the request.",
+)
+async def list_my_sessions(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> List[SessionRead]:
+    principal = _require_user(principal)
+    return await auth_service.list_sessions(principal.user.id, current_jti=_session_from_cookie(request))
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Revoke one of my sessions",
+    description="**Sign out a single device.** The access token already issued to it stays valid until it expires.",
+    responses={404: {"description": "Session not found"}},
+)
+async def revoke_my_session(
+    session_id: UUID,
+    principal: Principal = Depends(get_current_principal),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> Response:
+    principal = _require_user(principal)
+    await auth_service.revoke_session(principal.user.id, session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
